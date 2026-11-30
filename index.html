@@ -2355,10 +2355,26 @@ function slotScope(r,c){
 }
 function slotCandidates(c){return configuredDisplayBenefits(c)}
 function strategyTarget(r){return r.action==='守护页铁盒模块'||r.action==='守护页装扮模块'?'当前'+r.action:r.action==='仅展示'?'':r.url||''}
+const strategyExposureCounts=new Map();
+function strategyExposureKey(c,id){return JSON.stringify([c.user||'demo-user',c.artist,id])}
+function recordStrategyExposure(c,result,visit){
+ if(!result?.strategyId)return;
+ const key=strategyExposureKey(c,result.strategyId);
+ if(visit.exposedKey===key)return;
+ strategyExposureCounts.set(key,(strategyExposureCounts.get(key)||0)+1);
+ visit.exposedKey=key;
+}
+function resourceStrategyStatus(r){
+ if(['已下线','已停用'].includes(r.status))return '已下线';
+ const now=Date.now();
+ if(Date.parse(r.end+'+08:00')<=now)return '已过期';
+ if(Date.parse(r.start+'+08:00')>now)return '待生效';
+ return r.status==='草稿'?'草稿':'生效中';
+}
 function resolveSlot(c,news,visit){
  if(c.frozen){delete visit.signature;return {level:'关系提示',icon:'Ⅱ',title:'守护已暂停，查看恢复方式',target:'守护关系管理'}};
- const operator=db.resources.find(r=>!['草稿','已停用'].includes(r.status)&&artistScopeMatches(r,c.artist)&&r.start<=c.time&&c.time<r.end);
- if(operator){delete visit.signature;return {level:'运营策略',title:operator.title,image:operator.image,icon:'✦',target:strategyTarget(operator)}};
+ const operator=db.resources.find(r=>!['草稿','已停用','已下线'].includes(r.status)&&artistScopeMatches(r,c.artist)&&r.start<=c.time&&c.time<r.end&&(visit.exposedKey===strategyExposureKey(c,r.id)||(strategyExposureCounts.get(strategyExposureKey(c,r.id))||0)<3));
+ if(operator){delete visit.signature;return {level:'运营策略',strategyId:operator.id,title:operator.title,image:operator.image,icon:'✦',target:strategyTarget(operator)}};
  const next=stages.find(s=>s.days>c.days),all=slotCandidates(c);
  const current=all.filter(r=>r.day<=c.days),future=all.filter(r=>r.day===next?.days),r=nextFallback(current,future,visit);
  if(!r)return null;
@@ -2367,8 +2383,8 @@ function resolveSlot(c,news,visit){
 
 function resourceSimulator(previewDraft=false){
  stopSlotPreview();let visit={};
- $('#modal').innerHTML='<div class="overlay"><div class="drawer" role="dialog" aria-label="引导条预览"><div class="drawer-head"><h2>引导条预览</h2><button class="right" onclick="closeModal()">关闭</button></div><div class="drawer-body"><div id="slotResult" style="min-height:90px"></div><div class="grid">'+field('会员',select('simMember',['SVIP','VIP','非会员'],displayMember||'SVIP'))+field('艺人 ID',input('simArtist','10001'))+field('守护天数','<input id="simDays" aria-label="守护天数" type="number" min="0" value="26">')+field('关系状态',select('simState',['生效','冻结']))+field('北京时间','<input type="datetime-local" id="simTime" aria-label="北京时间" value="'+new Date(Date.now()+28800000).toISOString().slice(0,16)+'">')+'</div><p class="hint">每条 4 秒；每轮先已解锁、再下一阶段，每类最多 2 条，下一轮接续。</p><div style="display:flex;gap:12px;margin-top:16px"><button id="again">预览下一条</button><button id="restartSlot">模拟重新进入</button><button id="pauseSlot">暂停轮播</button></div></div></div></div>';
- const draw=()=>{if(!$('#slotResult')){stopSlotPreview();return}const c={previewDraft,artist:$('#simArtist').value,days:Math.max(0,Number($('#simDays').value)||0),time:$('#simTime').value,member:$('#simMember').value,frozen:$('#simState').value==='冻结'};const r=resolveSlot(c,[],visit);$('#slotResult').innerHTML=r?slotLine(r.icon,r.title,r.image)+(r.target?' <button id="previewSlotTarget" aria-label="预览跳转">›</button>':'')+'<p class="hint" style="margin:12px 0 24px">'+esc(r.level)+' · '+esc(r.target||'仅展示，无跳转')+(r.round?' · 第 '+r.round+' 轮':'')+'</p>':'<p class="hint">引导条隐藏 · 无匹配权益</p>';if($('#previewSlotTarget'))$('#previewSlotTarget').onclick=()=>toast('预览跳转：'+r.target)};
+ $('#modal').innerHTML='<div class="overlay"><div class="drawer" role="dialog" aria-label="引导条预览"><div class="drawer-head"><h2>引导条预览</h2><button class="right" onclick="closeModal()">关闭</button></div><div class="drawer-body"><div id="slotResult" style="min-height:90px"></div><div class="grid">'+field('模拟用户 ID',input('simUser','demo-user'))+field('会员',select('simMember',['SVIP','VIP','非会员'],displayMember||'SVIP'))+field('艺人 ID',input('simArtist','10001'))+field('守护天数','<input id="simDays" aria-label="守护天数" type="number" min="0" value="26">')+field('关系状态',select('simState',['生效','冻结']))+field('北京时间','<input type="datetime-local" id="simTime" aria-label="北京时间" value="'+new Date(Date.now()+28800000).toISOString().slice(0,16)+'">')+'</div><p class="hint">运营策略不轮播；按用户、艺人及策略累计曝光 3 次，同次进入只计 1 次，第 3 次仍正常展示。点击「模拟重新进入」验证下一次展示；此处计数仅用于当前页面演示，不计入真实曝光。成长权益兜底继续轮播。</p><div style="display:flex;gap:12px;margin-top:16px"><button id="again">预览下一条</button><button id="restartSlot">模拟重新进入</button><button id="pauseSlot">暂停轮播</button></div></div></div></div>';
+ const draw=()=>{if(!$('#slotResult')){stopSlotPreview();return}const c={previewDraft,user:$('#simUser').value.trim()||'demo-user',artist:$('#simArtist').value,days:Math.max(0,Number($('#simDays').value)||0),time:$('#simTime').value,member:$('#simMember').value,frozen:$('#simState').value==='冻结'};const r=resolveSlot(c,[],visit);if(r?.strategyId&&document.visibilityState!=='hidden')recordStrategyExposure(c,r,visit);$('#slotResult').innerHTML=r?slotLine(r.icon,r.title,r.image)+(r.target?' <button id="previewSlotTarget" aria-label="预览跳转">›</button>':'')+'<p class="hint" style="margin:12px 0 24px">'+esc(r.level)+' · '+esc(r.target||'仅展示，无跳转')+(r.strategyId?' · 累计曝光 '+(strategyExposureCounts.get(strategyExposureKey(c,r.strategyId))||0)+'/3 次':'')+(r.round?' · 第 '+r.round+' 轮':'')+'</p>':'<p class="hint">引导条隐藏 · 无匹配权益</p>';if($('#previewSlotTarget'))$('#previewSlotTarget').onclick=()=>toast('预览跳转：'+r.target)};
  const start=()=>{stopSlotPreview();slotPreviewTimer=setInterval(draw,4000)};
  const reset=()=>{visit={};draw();if($('#pauseSlot').textContent==='暂停轮播')start()};
  $('#again').onclick=()=>{draw();if(slotPreviewTimer!==null)start()};$('#restartSlot').onclick=reset;$('#pauseSlot').onclick=()=>{if(slotPreviewTimer!==null){stopSlotPreview();$('#pauseSlot').textContent='继续轮播'}else{start();$('#pauseSlot').textContent='暂停轮播'}};$('.drawer-body').oninput=reset;draw();start();
@@ -2583,11 +2599,11 @@ function moveResourceStrategy(id,direction){
 }
 function renderResourceStrategies(){
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page==='resources'));
- $('#main').innerHTML=`<div class="crumb">艺粉商业化 / 资源位配置</div><div class="heading"><h1>资源位配置</h1><button class="right" onclick="resourceSimulator()">引导条预览</button><button class="primary" id="newStrategy">＋ 新增策略</button></div><p class="hint" style="margin-bottom:16px">列表越靠前，展示优先级越高；按顺序展示第一条已启用、在有效期内且命中艺人范围的策略。新增策略默认排在末尾，可通过上移、下移调整顺序。无匹配策略时，兜底使用 C 端展示配置，每条 4 秒，每轮先已解锁、后下一阶段，每类最多 2 条。</p><div class="panel"><table><thead><tr><th>优先级</th><th>图标</th><th>文案</th><th>跳转</th><th>艺人范围</th><th>有效时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${db.resources.map((r,i)=>`<tr><td>${i+1}</td><td>${r.image?`<img src="${esc(r.image)}" alt="策略图标" style="width:40px;height:40px;object-fit:contain">`:'—'}</td><td>${esc(r.title)}</td><td>${esc(strategyTarget(r)||'不跳转')}</td><td>${esc(artistScopeLabel(r))}</td><td>${esc((r.start||'').replace('T',' '))}<br>至 ${esc((r.end||'').replace('T',' '))}</td><td>${pill(backgroundStatus(r))}</td><td><button class="link" data-strategy-move="${esc(r.id)}" data-direction="-1" ${i===0?'disabled':''}>上移</button><button class="link" data-strategy-move="${esc(r.id)}" data-direction="1" ${i===db.resources.length-1?'disabled':''}>下移</button><button class="link" data-strategy-edit="${esc(r.id)}">编辑</button><button class="link" data-strategy-toggle="${esc(r.id)}">${r.status==='已停用'?'启用':'停用'}</button></td></tr>`).join('')||'<tr><td colspan="8">暂无策略</td></tr>'}</tbody></table></div>`;
+ $('#main').innerHTML=`<div class="crumb">艺粉商业化 / 资源位配置</div><div class="heading"><h1>资源位配置</h1><button class="right" onclick="resourceSimulator()">引导条预览</button><button class="primary" id="newStrategy">＋ 新增策略</button></div><p class="hint" style="margin-bottom:16px">列表越靠前，展示优先级越高；按顺序展示第一条已上线、在有效期内、命中艺人范围且累计曝光未满 3 次的策略。新增策略默认排在末尾，可通过上移、下移调整顺序。同一用户在同一艺人下，每条策略累计曝光 3 次后不再展示，不按天重置；同次进入只计 1 次，第 3 次仍正常展示。编辑、排序或重新上线不重置次数。无匹配策略时，兜底使用 C 端展示配置，每条 4 秒，每轮先已解锁、后下一阶段，每类最多 2 条。</p><div class="panel"><table><thead><tr><th>优先级</th><th>图标</th><th>文案</th><th>跳转</th><th>艺人范围</th><th>有效时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${db.resources.map((r,i)=>`<tr><td>${i+1}</td><td>${r.image?`<img src="${esc(r.image)}" alt="策略图标" style="width:40px;height:40px;object-fit:contain">`:'—'}</td><td>${esc(r.title)}</td><td>${esc(strategyTarget(r)||'不跳转')}</td><td>${esc(artistScopeLabel(r))}</td><td>${esc((r.start||'').replace('T',' '))}<br>至 ${esc((r.end||'').replace('T',' '))}</td><td>${pill(resourceStrategyStatus(r))}</td><td><button class="link" data-strategy-move="${esc(r.id)}" data-direction="-1" ${i===0?'disabled':''}>上移</button><button class="link" data-strategy-move="${esc(r.id)}" data-direction="1" ${i===db.resources.length-1?'disabled':''}>下移</button><button class="link" data-strategy-edit="${esc(r.id)}">编辑</button><button class="link" data-strategy-toggle="${esc(r.id)}">${['已下线','已停用'].includes(r.status)?'上线':'下线'}</button></td></tr>`).join('')||'<tr><td colspan="8">暂无策略</td></tr>'}</tbody></table></div>`;
  document.querySelectorAll('[data-strategy-move]').forEach(b=>b.onclick=()=>moveResourceStrategy(b.dataset.strategyMove,Number(b.dataset.direction)));
  $('#newStrategy').onclick=()=>resourceStrategyEditor();
  document.querySelectorAll('[data-strategy-edit]').forEach(b=>b.onclick=()=>resourceStrategyEditor(b.dataset.strategyEdit));
- document.querySelectorAll('[data-strategy-toggle]').forEach(b=>b.onclick=()=>{const r=db.resources.find(r=>r.id===b.dataset.strategyToggle);if(r.status==='已停用'){if(Date.parse(r.end+'+08:00')<=Date.now()){toast('策略已到期，请先编辑有效时间');return}r.status='生效中'}else r.status='已停用';renderResourceStrategies()});
+ document.querySelectorAll('[data-strategy-toggle]').forEach(b=>b.onclick=()=>{const r=db.resources.find(r=>r.id===b.dataset.strategyToggle);if(['已下线','已停用'].includes(r.status)){if(Date.parse(r.end+'+08:00')<=Date.now()){toast('策略已到期，请先编辑有效时间');return}r.status='生效中'}else r.status='已下线';renderResourceStrategies()});
 }
 function resourceStrategyEditor(id){
  const r=db.resources.find(r=>r.id===id)||{};let icon=r.image||'',loading=false;
@@ -2598,7 +2614,7 @@ function resourceStrategyEditor(id){
  $('#saveStrategy').onclick=()=>{if(loading)return;const action=$('#strategyAction').value,title=$('#strategyText').value.trim(),url=action==='链接跳转'?$('#strategyLink').value.trim():'',start=$('#strategyStart').value,end=$('#strategyEnd').value,aud='全部用户',pack='',artist=artistScopeValues(),errors=[];
  if(!title)errors.push('请填写文案');if(action==='链接跳转'&&!url)errors.push('请填写跳转链接');if(url){try{const u=new URL(url);if(!['https:','http:'].includes(u.protocol))throw Error()}catch{errors.push('请填写有效的 HTTP / HTTPS 链接')}}validateArtistScope(artist,errors);validateRange({start,end},errors);
  if(errors.length){$('#strategyErrors').innerHTML='<div class="error">'+errors.map(esc).join('<br>')+'</div>';$('.drawer-body').scrollTop=0;return}
- const next={...r,id:id||'R'+Date.now(),image:icon,title,name:title,url,aud,pack,...artist,start,end,action,target:action.startsWith('守护页')?action:'',member:'不限',priority:0,publishedAt:Date.now(),status:r.status==='已停用'?'已停用':Date.parse(start+'+08:00')>Date.now()?'待生效':'生效中'};
+ const next={...r,id:id||'R'+Date.now(),image:icon,title,name:title,url,aud,pack,...artist,start,end,action,target:action.startsWith('守护页')?action:'',member:'不限',priority:0,publishedAt:Date.now(),status:['已下线','已停用'].includes(r.status)?'已下线':Date.parse(start+'+08:00')>Date.now()?'待生效':'生效中'};
  delete next.guardArtistId;
  const i=db.resources.findIndex(r=>r.id===id);if(i<0)db.resources.push(next);else db.resources[i]=next;closeModal();renderResourceStrategies();toast('策略已保存');};
 }
